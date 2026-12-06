@@ -1,24 +1,29 @@
-"""Gateway.chat() 主流程（T1.4 最小：single 策略、无缓存、无重试/fallback）。
+"""Gateway.chat() 主流程。
 
+T1.4 是最小的 single 无重试流程；T1.5~T1.7 接入重试 / fallback / 冷却：
 - 解析路由 → single 策略的 primary 组。
-- 组内按 weight 加权随机选一个部署，调 provider。
-- 计算成本 → 入库（calls + attempts，同一事务）→ 返回 ChatResponse。
-- 失败同样入库（ok=0），再抛 AllModelsFailed。
+- 由 :class:`~llmgw.resilience.RetryRunner` 走"组内重试 → 换组 fallback"。
+- 计价入库（calls + attempts + routing_events，同一事务）；失败的调用也入库。
 """
 
 from __future__ import annotations
 
 import json
-import random
 import uuid
 from datetime import UTC, datetime
-from time import monotonic
 
-from llmgw.config import ConfigError, DeploymentCfg, LLMGWConfig, TaskCfg
-from llmgw.models import Attempt, ChatRequest, ChatResponse, FailureInfo
-from llmgw.pricing import compute_cost, per_token_from_million
+from llmgw.config import ConfigError, LLMGWConfig, TaskCfg
+from llmgw.models import Attempt, ChatRequest, ChatResponse
 from llmgw.providers.base import Provider, ProviderError
-from llmgw.resilience import AllModelsFailed
+from llmgw.resilience import (
+    AllCooledDown,
+    AllModelsFailed,
+    Clock,
+    CooldownManager,
+    DeadlineExceeded,
+    RealClock,
+    RetryRunner,
+)
 from llmgw.store import Store
 
 
@@ -27,79 +32,116 @@ def now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _weighted_choice(deps: list[DeploymentCfg]) -> DeploymentCfg:
-    weights = [max(d.weight, 0) for d in deps]
-    if not any(weights):
-        weights = [1] * len(deps)
-    return random.choices(deps, weights=weights, k=1)[0]
-
-
 class Gateway:
     def __init__(
         self,
         config: LLMGWConfig,
         providers: dict[str, Provider] | None = None,
         store: Store | None = None,
+        clock: Clock | None = None,
     ) -> None:
         self.config = config
         self.providers = providers or {}
         self.store = store or Store()
+        self.clock = clock or RealClock()
+        self.cooldowns = CooldownManager(config, self.store.db_path, self.clock)
+        self.runner = RetryRunner(config, self.providers, self.cooldowns, self.clock)
 
     # ---- 对外入口 ----
 
     def chat(self, req: ChatRequest) -> ChatResponse:
         trace_id = uuid.uuid4().hex
-        t0 = monotonic()
+        t0 = self.clock.now()
         task = self._resolve_task(req.task)
-        group_name = task.primary
-        assert group_name is not None  # _resolve_task 已保证
-        dep = self._select(group_name)
-        route_reason = f"single:{group_name}"
+        start_group = task.primary
+        assert start_group is not None  # _resolve_task 已保证
+
+        attempts: list[Attempt] = []
+        events: list[dict] = []
+        deadline = t0 + self.config.router.deadline_s
+        ok = False
+        error_kind: str | None = None
+        record = False
+        depth = 0
+        final_group = start_group
+        final_deployment_id = ""
 
         try:
-            result = self._call_provider(dep, req)
+            success = self.runner.run_with_fallbacks(
+                req,
+                start_group,
+                hop=0,
+                visited=set(),
+                attempts=attempts,
+                events=events,
+                deadline=deadline,
+            )
+            final_group = success.group
+            final_deployment_id = success.deployment.id
+            depth = success.depth
+            ok = True
+            record = True
+            return ChatResponse(
+                text=success.result.text,
+                model=success.result.model,
+                usage=success.result.usage,
+                cost_usd=sum(a.cost_usd for a in attempts),
+                latency_ms=self._ms(t0),
+                local_cache_hit=False,
+                fallback_used=depth > 0,
+                fallback_depth=depth,
+                attempts=list(attempts),
+                route_reason=f"single:{start_group}"
+                + (f"->{final_group}" if depth else ""),
+                final_group=final_group,
+                final_deployment_id=final_deployment_id,
+            )
+        except ConfigError:
+            raise  # 配置错误不落库（与 T1.4 行为一致）
         except ProviderError as e:
-            latency_ms = self._ms(t0)
-            attempt = self._attempt(
-                group_name, dep, retry_n=0, ok=False, failure=e.failure, latency_ms=latency_ms
-            )
-            self.store.record(
-                self._call_row(
-                    trace_id, req, "main", group_name, dep.id, ok=False,
-                    error_kind=e.failure.kind, cost_usd=0.0, latency_ms=latency_ms,
-                    route_reason=route_reason,
-                ),
-                [self._attempt_row(attempt)],
-            )
-            raise AllModelsFailed([attempt]) from e
-
-        latency_ms = self._ms(t0)
-        price = per_token_from_million(dep.price_map())
-        cost_usd, cost_status = compute_cost(result.usage, price)
-        attempt = self._attempt(
-            group_name, dep, retry_n=0, ok=True, failure=None, latency_ms=latency_ms,
-            usage=result.usage, cost_usd=cost_usd, cost_status=cost_status,
-        )
-        self.store.record(
-            self._call_row(
-                trace_id, req, "main", group_name, dep.id, ok=True, error_kind=None,
-                cost_usd=cost_usd, latency_ms=latency_ms, route_reason=route_reason,
-            ),
-            [self._attempt_row(attempt)],
-        )
-        return ChatResponse(
-            text=result.text,
-            model=result.model,
-            usage=result.usage,
-            cost_usd=cost_usd,
-            latency_ms=latency_ms,
-            local_cache_hit=False,
-            fallback_used=False,
-            attempts=[attempt],
-            route_reason=route_reason,
-            final_group=group_name,
-            final_deployment_id=dep.id,
-        )
+            record = True
+            error_kind = e.failure.kind
+            raise
+        except AllModelsFailed as e:
+            record = True
+            if e.attempts and e.attempts[-1].failure is not None:
+                error_kind = e.attempts[-1].failure.kind
+            raise
+        except AllCooledDown:
+            record = True
+            error_kind = "rate_limit"
+            raise
+        except DeadlineExceeded:
+            record = True
+            error_kind = "timeout"
+            raise
+        finally:
+            if record:
+                if attempts:
+                    final_group = attempts[-1].group
+                    final_deployment_id = attempts[-1].deployment_id
+                latency_ms = self._ms(t0)
+                call = {
+                    "trace_id": trace_id,
+                    "ts": now_iso(),
+                    "task": req.task,
+                    "stage": "main",
+                    "start_group": start_group,
+                    "final_group": final_group,
+                    "final_deployment_id": final_deployment_id,
+                    "ok": int(ok),
+                    "error_kind": error_kind,
+                    "cost_usd": sum(a.cost_usd for a in attempts),
+                    "latency_ms": latency_ms,
+                    "local_cache_hit": 0,
+                    "fallback_depth": depth,
+                    "route_reason": f"single:{start_group}"
+                    + (f"->{final_group}" if depth else ""),
+                    "metadata_json": json.dumps(req.metadata, ensure_ascii=False),
+                }
+                self.store.record(
+                    call, [self._attempt_row(a) for a in attempts], events
+                )
 
     # ---- 内部 ----
 
@@ -108,77 +150,13 @@ class Gateway:
         if task is None:
             raise ConfigError([f"task '{name}' 未定义，且没有 _default 任务"])
         if task.policy != "single":
-            raise ConfigError([f"T1.4 只支持 single 策略，task '{name}' 是 {task.policy}"])
+            raise ConfigError([f"目前只支持 single 策略，task '{name}' 是 {task.policy}"])
         if not task.primary:
             raise ConfigError([f"task '{name}' 缺 primary 组"])
         return task
 
-    def _select(self, group_name: str) -> DeploymentCfg:
-        group = self.config.groups.get(group_name)
-        if group is None or not group.deployments:
-            raise ConfigError([f"组 '{group_name}' 没有可用的部署"])
-        return _weighted_choice(group.deployments)
-
-    def _call_provider(self, dep: DeploymentCfg, req: ChatRequest):
-        provider = self.providers.get(dep.provider)
-        if provider is None:
-            raise ConfigError([f"provider '{dep.provider}' 未注册（组内部署 {dep.id}）"])
-        return provider.call(dep, req, timeout_s=self.config.router.timeout_s)
-
-    @staticmethod
-    def _ms(t0: float) -> int:
-        return int((monotonic() - t0) * 1000)
-
-    @staticmethod
-    def _attempt(
-        group: str,
-        dep: DeploymentCfg,
-        *,
-        retry_n: int,
-        ok: bool,
-        failure: FailureInfo | None,
-        latency_ms: int,
-        usage=None,
-        cost_usd: float = 0.0,
-        cost_status: str = "ok",
-    ) -> Attempt:
-        return Attempt(
-            hop=0, group=group, deployment_id=dep.id, retry_n=retry_n, ok=ok,
-            failure=failure, latency_ms=latency_ms, usage=usage,
-            cost_usd=cost_usd, cost_status=cost_status,
-        )
-
-    def _call_row(
-        self,
-        trace_id: str,
-        req: ChatRequest,
-        stage: str,
-        start_group: str,
-        final_deployment_id: str,
-        *,
-        ok: bool,
-        error_kind: str | None,
-        cost_usd: float,
-        latency_ms: int,
-        route_reason: str,
-    ) -> dict:
-        return {
-            "trace_id": trace_id,
-            "ts": now_iso(),
-            "task": req.task,
-            "stage": stage,
-            "start_group": start_group,
-            "final_group": start_group,
-            "final_deployment_id": final_deployment_id,
-            "ok": int(ok),
-            "error_kind": error_kind,
-            "cost_usd": cost_usd,
-            "latency_ms": latency_ms,
-            "local_cache_hit": 0,
-            "fallback_depth": 0,
-            "route_reason": route_reason,
-            "metadata_json": json.dumps(req.metadata, ensure_ascii=False),
-        }
+    def _ms(self, t0: float) -> int:
+        return int((self.clock.now() - t0) * 1000)
 
     @staticmethod
     def _attempt_row(a: Attempt) -> dict:

@@ -6,3 +6,7 @@
 - T1.4：store 直接按 v2 §7 一次建齐四张表（calls/attempts/cooldowns/routing_events），cooldowns/routing_events 表虽提前建好但逻辑在 T1.6b/T1.7 落地；因此 v1 的 T1.8c「迁移到四张表」实际已顺带完成，届时只需补事务测试（已补）。
 - T1.4：`Price` 模型已从 models.py 移除——配置里 price 走 `DeploymentCfg.price_map()` 返回的 dict，计价走 `pricing.py`（dict 化），避免两套换算并存。
 - T1.4：异常类先落在 `resilience.py`（AllModelsFailed/DeadlineExceeded/AllCooledDown/GiveUp），T1.4 只用到 AllModelsFailed，其余 T1.5~T1.7 用。
+- T1.5：**v2 内部有一处冲突，已按下述方式调和**。v2 §3.2 规则 6 写「`healthy_left == 0` → fallback」，但 §3.3 和 §10.1「单部署重试」又要求单部署 429 时守 `Retry-After` 再试一次。若照字面执行规则 6，单部署永远走不到重试，与测试清单直接矛盾。实现取法：规则 6 改为「`healthy_left == 0` **且当前部署已被冷却**」才 fallback；当前部署仍可试（没被冷却）时按 §3.3 等待后重试它。`decide()` 因此多一个参数 `can_retry_current`（默认 True）。
+- T1.5：`run_group` 中 `tried` 只用于"优先换别的部署"；当所有未试过的都不可用时，回退到「在全部部署里选（排除冷却中的）」，否则单部署组无法重试。这两点合起来满足 §10.1 的「单部署重试」与「重试换部署」两条。
+- T1.7：`AllCooledDown` 在组没有 fallback 时原样上抛（§5.5，带 `retry_after_s`）；有 fallback 时先试备用组，全失败才抛 `AllModelsFailed`。
+- T1.7：`routing_events` 的 fallback 事件在**尝试目标之前**写入（§4.2 伪代码的写法），因此「跳转过但目标也失败」也会留记录，看板的 fallback 流向能反映真实尝试。

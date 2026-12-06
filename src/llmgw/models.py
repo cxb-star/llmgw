@@ -95,6 +95,7 @@ class ChatResponse(BaseModel):
     local_cache_hit: bool
     fallback_used: bool
     attempts: list[Attempt]
+    fallback_depth: int = 0         # 第几跳 fallback（0 表示没跳组）
     route_reason: str               # 例如 "single:cheap" / "gate:hard->strong" / "cascade"
     final_group: str = ""
     final_deployment_id: str = ""

@@ -12,7 +12,12 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS calls (
@@ -114,8 +119,8 @@ class Store:
         finally:
             conn.close()
 
-    def record(self, call: dict, attempts: list[dict]) -> int:
-        """在同一事务里写 1 行 call + N 行 attempt，返回 call_id。"""
+    def record(self, call: dict, attempts: list[dict], events: list[dict] | None = None) -> int:
+        """在同一事务里写 1 行 call + N 行 attempt + M 行 routing_event，返回 call_id。"""
         conn = self._connect()
         try:
             conn.execute("BEGIN")
@@ -131,6 +136,23 @@ class Store:
             )
             for a in attempts:
                 conn.execute(attempt_sql, {"call_id": call_id, **a})
+            if events:
+                for ev in events:
+                    conn.execute(
+                        "INSERT INTO routing_events"
+                        " (call_id, ts, kind, src, dst, depth, failure_kind, detail_json)"
+                        " VALUES (?,?,?,?,?,?,?,?)",
+                        (
+                            call_id,
+                            ev.get("ts") or _now_iso(),
+                            ev["kind"],
+                            ev.get("src"),
+                            ev.get("dst"),
+                            ev.get("depth"),
+                            ev.get("failure_kind"),
+                            ev.get("detail_json"),
+                        ),
+                    )
             conn.commit()
             return int(call_id)
         except Exception:

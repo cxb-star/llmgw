@@ -15,11 +15,11 @@ from llmgw.config import (
 from llmgw.gateway import Gateway
 from llmgw.models import ChatRequest, FailureInfo, Message, Usage
 from llmgw.providers.fake import FakeProvider
-from llmgw.resilience import AllModelsFailed
+from llmgw.resilience import AllModelsFailed, FakeClock
 from llmgw.store import Store
 
 
-def _cfg() -> LLMGWConfig:
+def _cfg(router: RouterCfg | None = None) -> LLMGWConfig:
     return LLMGWConfig(
         providers={"fake": ProviderCfg(kind="fake")},
         groups={
@@ -40,7 +40,7 @@ def _cfg() -> LLMGWConfig:
                 ]
             ),
         },
-        router=RouterCfg(),
+        router=router or RouterCfg(),
         tasks={"_default": TaskCfg(policy="single", primary="cheap")},
     )
 
@@ -85,8 +85,11 @@ def test_single_success_persists_and_costs(tmp_path) -> None:
 
 def test_failure_persists_and_raises(tmp_path) -> None:
     fake = FakeProvider()
-    fake.script("cheap-a", first=FailureInfo(kind="server", status=500))
-    gw = Gateway(_cfg(), providers={"fake": fake}, store=Store(tmp_path / "t.db"))
+    fake.script("cheap-a", outcomes=[FailureInfo(kind="server", status=500)] * 3)
+    cfg = _cfg(RouterCfg(retry_policy={"server": 0}))  # 不重试，一次就放弃
+    gw = Gateway(
+        cfg, providers={"fake": fake}, store=Store(tmp_path / "t.db"), clock=FakeClock()
+    )
 
     with pytest.raises(AllModelsFailed) as ei:
         gw.chat(_req())

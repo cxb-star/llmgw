@@ -11,15 +11,19 @@ from llmgw.models import (
     Message,
     Usage,
 )
+from llmgw.resilience import AllCooledDown, AllModelsFailed, DeadlineExceeded
 from llmgw.store import Store
 
 __version__ = "0.1.0"
 
 __all__ = [
+    "AllCooledDown",
+    "AllModelsFailed",
     "Attempt",
     "ChatRequest",
     "ChatResponse",
     "ConfigError",
+    "DeadlineExceeded",
     "Decision",
     "FailureInfo",
     "Gateway",
