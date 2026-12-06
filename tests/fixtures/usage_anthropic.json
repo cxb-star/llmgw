@@ -1,0 +1,25 @@
+{
+  "_note": "Anthropic usage 口径夹具。**【未实测】**：探针 1 的 Anthropic key 返回 invalid x-api-key（401），这三份是按官方 Messages API 文档的字段形状构造的，不是实跑抓包。字段含义：input_tokens 不含缓存读写；缓存写入 cache_creation_input_tokens；缓存读取 cache_read_input_tokens。拿到有效 key 后应重跑 probes/probe_usage.py 覆盖本文件。",
+  "no_cache": {
+    "input_tokens": 2048,
+    "output_tokens": 12,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0
+  },
+  "cache_write": {
+    "input_tokens": 12,
+    "output_tokens": 9,
+    "cache_creation_input_tokens": 2048,
+    "cache_read_input_tokens": 0
+  },
+  "full_cache_read": {
+    "input_tokens": 8,
+    "output_tokens": 15,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 2048
+  },
+  "normalized_no_cache": {"input_tokens": 2048, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 12},
+  "normalized_cache_write": {"input_tokens": 12, "cache_read_tokens": 0, "cache_write_tokens": 2048, "output_tokens": 9},
+  "normalized_full_cache_read": {"input_tokens": 8, "cache_read_tokens": 2048, "cache_write_tokens": 0, "output_tokens": 15},
+  "_invariant": "input + cache_read + cache_write == 总输入；三例均成立（2048 / 2060 / 2056）"
+}

@@ -10,3 +10,6 @@
 - T1.5：`run_group` 中 `tried` 只用于"优先换别的部署"；当所有未试过的都不可用时，回退到「在全部部署里选（排除冷却中的）」，否则单部署组无法重试。这两点合起来满足 §10.1 的「单部署重试」与「重试换部署」两条。
 - T1.7：`AllCooledDown` 在组没有 fallback 时原样上抛（§5.5，带 `retry_after_s`）；有 fallback 时先试备用组，全失败才抛 `AllModelsFailed`。
 - T1.7：`routing_events` 的 fallback 事件在**尝试目标之前**写入（§4.2 伪代码的写法），因此「跳转过但目标也失败」也会留记录，看板的 fallback 流向能反映真实尝试。
+- T1.8：**Anthropic 的 3 份 usage 夹具是构造的，不是实跑抓包**——探针 1 的 Anthropic key 返回 401 invalid x-api-key。`tests/fixtures/usage_anthropic.json` 里有 `_note` 标注。字段口径（input_tokens 不含缓存读写）来自官方文档；拿到有效 key 后重跑 `probes/probe_usage.py` 并用真实响应覆盖该夹具即可。适配器的归一化**不做减法**（与 openai_compat 相反），若口径被实测推翻，只需改 `normalize_anthropic_usage`。
+- T1.8：真实 key 跑通 Anthropic 的验收项**未完成**（没有有效 key，v1 允许砍 anthropic）。已实现的部分全部用 `httpx.MockTransport` 覆盖：system 提升到顶层、content 块拼接、429/401/超长/超时映射。
+- T1.8：顺带补了 `providers/factory.py`（按配置建 provider 实例、key 只从环境变量读、`only=` 支持 v1 §1.4「只对被用到的 provider 报错」）。Gateway 暂未改成自动建 provider，仍由调用方注入。
