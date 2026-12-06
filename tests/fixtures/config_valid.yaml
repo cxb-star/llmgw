@@ -1,0 +1,39 @@
+providers:
+  pa: {kind: openai_compat, base_url: "https://example.invalid/v1", api_key_env: PA_KEY}
+  fake: {kind: fake}
+
+groups:
+  cheap:
+    deployments:
+      - id: cheap-a
+        provider: pa
+        model: m1
+        price: {input: 10.0, output: 50.0}
+  strong:
+    deployments:
+      - id: strong-a
+        provider: pa
+        model: m2
+        price: {input: 3.0, output: 15.0}
+  backup:
+    deployments:
+      - id: backup-a
+        provider: pa
+        model: m3
+        price: {input: 10.0, output: 50.0}
+  free_local:
+    deployments:
+      - id: local-a
+        provider: fake
+        model: local-7b
+        price: {free: true}
+
+router:
+  fallbacks: {cheap: [backup, strong]}
+  context_window_fallbacks: {cheap: [strong]}
+  default_fallbacks: [backup]
+  max_fallbacks: 3
+
+tasks:
+  _default: {policy: single, primary: cheap}
+  jd_match: {policy: single, primary: cheap, timeout_s: 20}

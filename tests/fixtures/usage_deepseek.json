@@ -1,0 +1,22 @@
+{
+  "_note": "探针1 实测（2026-12-05）。DeepSeek deepseek-chat。口径结论：cached_tokens 是 prompt_tokens 的子集（1024+182=1206 对得上）→ 归一化做减法 input = prompt_tokens - cached_tokens。",
+  "no_cache": {
+    "prompt_tokens": 1206,
+    "completion_tokens": 8,
+    "total_tokens": 1214,
+    "prompt_tokens_details": {"cached_tokens": 0},
+    "prompt_cache_hit_tokens": 0,
+    "prompt_cache_miss_tokens": 1206
+  },
+  "partial_hit": {
+    "prompt_tokens": 1206,
+    "completion_tokens": 8,
+    "total_tokens": 1214,
+    "prompt_tokens_details": {"cached_tokens": 1024},
+    "prompt_cache_hit_tokens": 1024,
+    "prompt_cache_miss_tokens": 182
+  },
+  "normalized_no_cache": {"input_tokens": 1206, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 8},
+  "normalized_partial_hit": {"input_tokens": 182, "cache_read_tokens": 1024, "cache_write_tokens": 0, "output_tokens": 8},
+  "_invariant": "input + cache_read + cache_write == 总输入(1206)，两例均成立"
+}
