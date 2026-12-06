@@ -18,5 +18,24 @@
   },
   "normalized_no_cache": {"input_tokens": 1206, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 8},
   "normalized_partial_hit": {"input_tokens": 182, "cache_read_tokens": 1024, "cache_write_tokens": 0, "output_tokens": 8},
-  "_invariant": "input + cache_read + cache_write == 总输入(1206)，两例均成立"
+  "_invariant": "input + cache_read + cache_write == 总输入(1206)，两例均成立",
+  "_note_2": "2026-12-07 第二次实测（长 system，5206 token）。独立验证减法口径：4992+214=5206。缓存按 64 token 块对齐，动态尾部必然 miss，故拿不到 cache_read==prompt_tokens 的全命中。",
+  "long_no_cache": {
+    "prompt_tokens": 5206,
+    "completion_tokens": 8,
+    "total_tokens": 5214,
+    "prompt_tokens_details": {"cached_tokens": 0},
+    "prompt_cache_hit_tokens": 0,
+    "prompt_cache_miss_tokens": 5206
+  },
+  "long_cached": {
+    "prompt_tokens": 5206,
+    "completion_tokens": 8,
+    "total_tokens": 5214,
+    "prompt_tokens_details": {"cached_tokens": 4992},
+    "prompt_cache_hit_tokens": 4992,
+    "prompt_cache_miss_tokens": 214
+  },
+  "normalized_long_no_cache": {"input_tokens": 5206, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 8},
+  "normalized_long_cached": {"input_tokens": 214, "cache_read_tokens": 4992, "cache_write_tokens": 0, "output_tokens": 8}
 }

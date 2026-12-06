@@ -32,6 +32,22 @@ def test_deepseek_partial_hit() -> None:
     assert u.total_input_tokens == 1206
 
 
+def test_deepseek_long_context_no_cache() -> None:
+    """2026-12-07 第二次实测（5206 token，冷缓存）。"""
+    u = normalize_openai_usage(_load()["long_no_cache"])
+    assert u.input_tokens == 5206
+    assert u.cache_read_tokens == 0
+    assert u.total_input_tokens == 5206
+
+
+def test_deepseek_long_context_cached() -> None:
+    """2026-12-07 实测：cached 4992 + miss 214 == prompt 5206，减法口径再次成立。"""
+    u = normalize_openai_usage(_load()["long_cached"])
+    assert u.input_tokens == 214
+    assert u.cache_read_tokens == 4992
+    assert u.total_input_tokens == 5206
+
+
 def test_full_hit_boundary() -> None:
     """全命中（cache_read == prompt_tokens）时 input 应为 0，不变式仍成立。"""
     u = normalize_openai_usage(

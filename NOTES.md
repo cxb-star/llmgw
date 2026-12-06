@@ -13,3 +13,8 @@
 - T1.8：**Anthropic 的 3 份 usage 夹具是构造的，不是实跑抓包**——探针 1 的 Anthropic key 返回 401 invalid x-api-key。`tests/fixtures/usage_anthropic.json` 里有 `_note` 标注。字段口径（input_tokens 不含缓存读写）来自官方文档；拿到有效 key 后重跑 `probes/probe_usage.py` 并用真实响应覆盖该夹具即可。适配器的归一化**不做减法**（与 openai_compat 相反），若口径被实测推翻，只需改 `normalize_anthropic_usage`。
 - T1.8：真实 key 跑通 Anthropic 的验收项**未完成**（没有有效 key，v1 允许砍 anthropic）。已实现的部分全部用 `httpx.MockTransport` 覆盖：system 提升到顶层、content 块拼接、429/401/超长/超时映射。
 - T1.8：顺带补了 `providers/factory.py`（按配置建 provider 实例、key 只从环境变量读、`only=` 支持 v1 §1.4「只对被用到的 provider 报错」）。Gateway 暂未改成自动建 provider，仍由调用方注入。
+- 验收（2026-12-07）：**本机没有 `make`**（git bash 与 PowerShell 均无），`make test` 的实际内容用 `.venv/Scripts/python -m pytest` 验过：139 passed。Makefile 已改成自动探测 `.venv` 解释器，装了 make 的机器可直接 `make test`。要装 make：`winget install ezwinports.make` 或走 MSYS2。
+- 验收：`probes/validate_config.py` 对 `llmgw.example.yaml` 通过（5 组 / 6 部署）。
+- 验收：真实 key（DeepSeek）跑通 `examples/basic.py`，打印 usage `input_tokens=8, output_tokens=34`。**key 只写在 `.env`（已 gitignore），未进任何源码、未提交。**
+- 新增 `src/llmgw/env.py`（零依赖 .env 读取器）与 `tests/test_env.py`；`examples/basic.py` 与 `factory._api_key` 会自动读 `.env`，已存在的环境变量优先。
+- 2026-12-07 补测 DeepSeek 长上下文（5206 token）：cached 4992 + miss 214 = prompt 5206，**独立第二次验证减法口径**，已加入 `usage_deepseek.json` 与 `test_normalize_usage.py`。全命中（cache_read==prompt_tokens）拿不到——DeepSeek 按 64 token 块对齐，动态尾部必然 miss。

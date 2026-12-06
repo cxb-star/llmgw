@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 from llmgw.config import ConfigError, LLMGWConfig, ProviderCfg
+from llmgw.env import load_dotenv
 from llmgw.providers.anthropic import AnthropicProvider
 from llmgw.providers.base import Provider
 from llmgw.providers.fake import FakeProvider
@@ -16,6 +17,10 @@ def _api_key(pdef: ProviderCfg, name: str) -> str | None:
     if not pdef.api_key_env:
         return None
     key = os.environ.get(pdef.api_key_env)
+    if not key:
+        # 本地开发便利：允许项目根目录的 .env 提供（已 gitignore）
+        load_dotenv()
+        key = os.environ.get(pdef.api_key_env)
     if not key:
         raise ConfigError([f"provider '{name}' 的环境变量 {pdef.api_key_env} 未设置"])
     return key
