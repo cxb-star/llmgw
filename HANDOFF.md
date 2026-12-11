@@ -107,12 +107,28 @@
 **注意**：`doctor` 的 4 条检查是"能确定为问题"的（成功但无 usage / 成功但缺价 / 有 token 却成本 0 / 成功却没 token）。
 用量不变式的强校验（`input + cache_read + cache_write == 总输入`）在 `normalize` 侧有测试，`doctor` 不做二次推断。
 
+### 3.6 配置"假开关"已接线（本轮现场验证，2026-12-11）
+
+改动前这些字段**只在配置里有、代码从不读取**，使用者会误以为能力已开。
+
+| 字段 | 改动前 | 改动后 | 验证 |
+|---|---|---|---|
+| `cache.enabled` | 从未读取，默认还是 `true` | 默认 `false`；写 `true` 直接校验失败 | `test_cache_enabled_true_is_rejected` |
+| `router.connect_timeout_s` | 从未读取，连接与读共用 `timeout_s` | 传给适配器，拆成 `httpx.Timeout(total, connect=...)` | `test_provider_passes_connect_timeout_to_httpx` |
+| `tasks.*.timeout_s` | 从未读取，永远用 `router.timeout_s` | `task_timeout_s()` 解析并透传到 `run_group` | `test_task_timeout_overrides_at_call_site` |
+| `tasks.*.fallbacks` | 解析了但不参与路由 | 任务级优先，与 router 三张表合并去重 | `test_task_fallbacks_are_used_when_group_fails` |
+| `ProviderResult.provider_cost` → `provider_reported` | 字段存在但永远为 None，该状态产不出来 | OpenAI 兼容适配器读 `cost` 字段；`compute_cost` 优先用之 | `test_gateway_records_provider_reported_status` |
+
+新增校验：`connect_timeout_s` 需 `>0` 且 `< timeout_s`；`tasks.*.timeout_s` 需 `< deadline_s`。
+示例配置的 `cache.enabled` 已改为 `false`（原来写着 `true`，正是被新校验抓出来的）。
+
 ### 3.4 仍未完成
 
 | 项 | 状态 | 说明 |
 |---|---|---|
 | ~~`cli.py`~~ | ✅ 已补（2026-12-11） | `llmgw --help` 退 0；`chat` 用 fake 跑通并落库；`doctor` 健康退 0、异常退 3。见 §3.5 |
 | ~~`doctor`~~ | ✅ 已补 | 4 条计价异常检查 + cost_status 分布 + 冷却统计；`--json` 可解析 |
+| ~~配置"假开关"~~ | ✅ 已接线（2026-12-11） | `cache.enabled` / `connect_timeout_s` / `task.timeout_s` / `task.fallbacks` / `provider_cost` 五处，见 §3.6 |
 | `cache.py` / `prompt_builder` | ❌ 未创建 | 本地精确缓存、前缀缓存提升均无 |
 | `gate` / `cascade` 策略 | ❌ 未实现 | `gateway.py:152` 对非 `single` 直接抛 `ConfigError` |
 | `report.py`（看板） | ❌ 未创建 | 11 个面板均无 |

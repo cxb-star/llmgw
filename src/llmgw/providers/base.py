@@ -63,8 +63,22 @@ class Provider(Protocol):
     kind: str
 
     def call(
-        self, dep: DeploymentCfg, req: ChatRequest, timeout_s: float
+        self,
+        dep: DeploymentCfg,
+        req: ChatRequest,
+        timeout_s: float,
+        connect_timeout_s: float | None = None,
     ) -> ProviderResult: ...
+
+
+def build_timeout(total_s: float, connect_s: float | None) -> httpx.Timeout:
+    """把"总超时"与"连接超时"拆成 httpx.Timeout。
+
+    ``connect_s`` 必须短于 ``total_s``（配置校验保证），否则连接阶段会吃满整个预算。
+    """
+    if connect_s is None or connect_s <= 0 or connect_s >= total_s:
+        return httpx.Timeout(total_s)
+    return httpx.Timeout(total_s, connect=connect_s)
 
 
 def classify_http_status(status: int) -> FailureKind:
@@ -110,13 +124,9 @@ def classify_error(
     low = (body_text or "").lower()
     if low:
         if any(m in low for m in CONTEXT_WINDOW_MARKERS):
-            return FailureInfo(
-                kind="context_window", status=status, retry_after_s=retry_after_s
-            )
+            return FailureInfo(kind="context_window", status=status, retry_after_s=retry_after_s)
         if any(m in low for m in CONTENT_POLICY_MARKERS):
-            return FailureInfo(
-                kind="content_policy", status=status, retry_after_s=retry_after_s
-            )
+            return FailureInfo(kind="content_policy", status=status, retry_after_s=retry_after_s)
     if status is None:
         return FailureInfo(kind="unknown", status=None, retry_after_s=retry_after_s)
     return FailureInfo(

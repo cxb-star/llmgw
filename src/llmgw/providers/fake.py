@@ -37,7 +37,11 @@ class FakeProvider:
         self._queues[dep_id] = q
 
     def call(
-        self, dep: DeploymentCfg, req: ChatRequest, timeout_s: float
+        self,
+        dep: DeploymentCfg,
+        req: ChatRequest,
+        timeout_s: float,
+        connect_timeout_s: float | None = None,
     ) -> ProviderResult:
         self.call_count += 1
         q = self._queues.get(dep.id, [])
@@ -50,6 +54,4 @@ class FakeProvider:
                 usage=outcome.get("usage", self._default_usage),
                 model=dep.model,
             )
-        return ProviderResult(
-            text=self._default_text, usage=self._default_usage, model=dep.model
-        )
+        return ProviderResult(text=self._default_text, usage=self._default_usage, model=dep.model)

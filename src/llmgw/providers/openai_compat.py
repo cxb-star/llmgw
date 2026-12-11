@@ -14,6 +14,7 @@ from llmgw.models import ChatRequest, Usage
 from llmgw.providers.base import (
     ProviderError,
     ProviderResult,
+    build_timeout,
     classify_error,
     classify_httpx_exception,
 )
@@ -50,7 +51,11 @@ class OpenAICompatProvider:
         self._client = client  # 测试可注入 MockTransport；默认用模块级 httpx
 
     def call(
-        self, dep: DeploymentCfg, req: ChatRequest, timeout_s: float
+        self,
+        dep: DeploymentCfg,
+        req: ChatRequest,
+        timeout_s: float,
+        connect_timeout_s: float | None = None,
     ) -> ProviderResult:
         url = f"{self.base_url}/chat/completions"
         payload = {
@@ -67,7 +72,12 @@ class OpenAICompatProvider:
 
         client = self._client or httpx
         try:
-            resp = client.post(url, json=payload, headers=headers, timeout=timeout_s)
+            resp = client.post(
+                url,
+                json=payload,
+                headers=headers,
+                timeout=build_timeout(timeout_s, connect_timeout_s),
+            )
         except httpx.HTTPError as e:
             raise ProviderError(classify_httpx_exception(e)) from e
 
@@ -80,7 +90,27 @@ class OpenAICompatProvider:
         text = data["choices"][0]["message"]["content"]
         usage = normalize_openai_usage(data.get("usage") or {})
         model = data.get("model", dep.model)
-        return ProviderResult(text=text, usage=usage, model=model)
+        return ProviderResult(
+            text=text,
+            usage=usage,
+            model=model,
+            provider_cost=_provider_cost(data, usage),
+        )
+
+
+def _provider_cost(data: dict, usage: Usage) -> float | None:
+    """厂商自报成本（若有）。OpenAI 本身不报，但 OpenRouter / 部分网关会带 ``cost``。
+
+    只在 usage 为空时用 ``usage.cost``；否则优先 ``cost`` 字段。
+    """
+    for candidate in (data.get("cost"), (data.get("usage") or {}).get("cost")):
+        if candidate is None:
+            continue
+        try:
+            return float(candidate)
+        except (TypeError, ValueError):
+            continue
+    return None
 
 
 def _parse_retry_after(resp: httpx.Response) -> float | None:

@@ -75,6 +75,7 @@ class Gateway:
                 attempts=attempts,
                 events=events,
                 deadline=deadline,
+                timeout_s=self.config.task_timeout_s(req.task),
             )
             final_group = success.group
             final_deployment_id = success.deployment.id
@@ -91,8 +92,7 @@ class Gateway:
                 fallback_used=depth > 0,
                 fallback_depth=depth,
                 attempts=list(attempts),
-                route_reason=f"single:{start_group}"
-                + (f"->{final_group}" if depth else ""),
+                route_reason=f"single:{start_group}" + (f"->{final_group}" if depth else ""),
                 final_group=final_group,
                 final_deployment_id=final_deployment_id,
             )
@@ -135,13 +135,10 @@ class Gateway:
                     "latency_ms": latency_ms,
                     "local_cache_hit": 0,
                     "fallback_depth": depth,
-                    "route_reason": f"single:{start_group}"
-                    + (f"->{final_group}" if depth else ""),
+                    "route_reason": f"single:{start_group}" + (f"->{final_group}" if depth else ""),
                     "metadata_json": json.dumps(req.metadata, ensure_ascii=False),
                 }
-                self.store.record(
-                    call, [self._attempt_row(a) for a in attempts], events
-                )
+                self.store.record(call, [self._attempt_row(a) for a in attempts], events)
 
     # ---- 内部 ----
 

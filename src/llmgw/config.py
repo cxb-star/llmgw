@@ -48,7 +48,7 @@ class DeploymentCfg(BaseModel):
     provider: str
     model: str
     weight: int = 1
-    cooldown_s: float | None = None       # 可选：覆盖全局冷却时长
+    cooldown_s: float | None = None  # 可选：覆盖全局冷却时长
     price: dict[str, Any] = Field(default_factory=dict)  # 原样保留，价格校验在 validate 做
 
     def price_map(self) -> dict[str, float | bool | None]:
@@ -168,9 +168,12 @@ class CooldownCfg(BaseModel):
 
 
 class CacheCfg(BaseModel):
+    """本地缓存配置。``cache.py`` 尚未实现（plan.md 阶段 B），
+    ``enabled: true`` 会在加载时被拒绝，避免"配了以为开了"。"""
+
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool = True
+    enabled: bool = False
     ttl_s: int = 604_800
 
 
@@ -218,19 +221,46 @@ class LLMGWConfig(BaseModel):
     def group_size(self, name: str) -> int:
         return len(self.groups[name].deployments) if name in self.groups else 0
 
-    def fallback_targets(self, group: str, kind: str | None = None) -> list[FallbackTarget]:
-        """v2 §4.1 查找顺序：专用列表 → 通用 fallbacks → default_fallbacks。"""
+    def fallback_targets(
+        self, group: str, kind: str | None = None, task: str | None = None
+    ) -> list[FallbackTarget]:
+        """v2 §4.1 查找顺序：任务级 → 专用列表 → 通用 fallbacks → default_fallbacks。
+
+        任务级 ``tasks.<name>.fallbacks`` 优先级最高：它表达的是"这个任务换到哪"，
+        比全局的组间关系更具体。
+        """
+        out: list[FallbackTarget] = []
+        if task is not None:
+            task_cfg = self.tasks.get(task) or self.tasks.get("_default")
+            for name in (task_cfg.fallbacks if task_cfg else None) or []:
+                out.append(FallbackTarget(group=name))
+
         tables: list[dict[str, list[FallbackTarget]]] = []
         if kind == "context_window":
             tables.append(self.router.context_window_fallbacks)
         elif kind == "content_policy":
             tables.append(self.router.content_policy_fallbacks)
         tables.append(self.router.fallbacks)
-        out: list[FallbackTarget] = []
         for table in tables:
             out.extend(table.get(group, []))
         out.extend(self.router.default_fallbacks)
-        return out
+
+        # 任务级与路由器可能指向同一组：去重但保留顺序
+        seen: set[str] = set()
+        unique: list[FallbackTarget] = []
+        for t in out:
+            if t.group in seen:
+                continue
+            seen.add(t.group)
+            unique.append(t)
+        return unique
+
+    def task_timeout_s(self, task: str) -> float:
+        """任务级超时覆盖；未配置则回退到 ``router.timeout_s``。"""
+        task_cfg = self.tasks.get(task) or self.tasks.get("_default")
+        if task_cfg is not None and task_cfg.timeout_s is not None:
+            return float(task_cfg.timeout_s)
+        return float(self.router.timeout_s)
 
 
 # ---------- 校验（对应探针 validate_config.py 的 6 项检查）----------
@@ -328,6 +358,12 @@ def validate_dict(cfg: dict[str, Any]) -> list[str]:
         errors.append("max_fallbacks 不能为负")
     if router.deadline_s <= router.timeout_s:
         errors.append(f"deadline_s({router.deadline_s}) 必须 > timeout_s({router.timeout_s})")
+    if router.connect_timeout_s <= 0:
+        errors.append(f"connect_timeout_s({router.connect_timeout_s}) 必须 > 0")
+    elif router.connect_timeout_s >= router.timeout_s:
+        errors.append(
+            f"connect_timeout_s({router.connect_timeout_s}) 必须 < timeout_s({router.timeout_s})"
+        )
 
     # 5. provider 必须存在
     for gname, g in model.groups.items():
@@ -337,6 +373,20 @@ def validate_dict(cfg: dict[str, Any]) -> list[str]:
 
     # 6. tasks 引用的组必须存在
     _validate_task_refs(model, errors)
+
+    # 7. 尚未实现的能力不能被"静默开启"：cache.enabled 会被拒绝（plan.md 阶段 B）
+    if model.cache.enabled:
+        errors.append(
+            "cache.enabled=true 暂不支持：本地缓存尚未实现（plan.md 阶段 B），"
+            "请设为 false，否则会以为开了缓存但实际每次都出网"
+        )
+
+    # 8. 任务级超时必须小于 deadline，否则 deadline 规则会被绕过
+    for tname, t in model.tasks.items():
+        if t.timeout_s is not None and t.timeout_s >= router.deadline_s:
+            errors.append(
+                f"tasks.{tname}.timeout_s({t.timeout_s}) 必须 < deadline_s({router.deadline_s})"
+            )
 
     return errors
 

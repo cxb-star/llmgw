@@ -23,14 +23,24 @@ def per_token_from_million(price_map: dict) -> dict:
     return out
 
 
-def compute_cost(usage: Usage | None, price: dict) -> tuple[float, str]:
+def compute_cost(
+    usage: Usage | None,
+    price: dict,
+    provider_cost: float | None = None,
+) -> tuple[float, str]:
     """返回 (成本USD, cost_status)。
 
     ``price`` 是【每 token】单价 dict，键：input/output/cache_read/cache_write/free。
     其中 input/output 必须存在（配置校验保证），cache_read/cache_write 可为 None。
+
+    厂商自报成本（``provider_cost``）优先：它通常比"按配置单价估算"更准，且能覆盖
+    配置里没写的缓存档位。此时 ``cost_status=provider_reported``，账面上能看出来
+    这一笔不是按我们的价目表算的。
     """
     if usage is None:
         return 0.0, "no_usage"
+    if provider_cost is not None:
+        return float(provider_cost), "provider_reported"
     needs = [
         ("input", usage.input_tokens),
         ("output", usage.output_tokens),

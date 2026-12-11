@@ -20,6 +20,7 @@ from llmgw.models import ChatRequest, Usage
 from llmgw.providers.base import (
     ProviderError,
     ProviderResult,
+    build_timeout,
     classify_error,
     classify_httpx_exception,
 )
@@ -71,7 +72,11 @@ class AnthropicProvider:
         self._client = client  # 测试可注入 MockTransport
 
     def call(
-        self, dep: DeploymentCfg, req: ChatRequest, timeout_s: float
+        self,
+        dep: DeploymentCfg,
+        req: ChatRequest,
+        timeout_s: float,
+        connect_timeout_s: float | None = None,
     ) -> ProviderResult:
         url = f"{self.base_url}/v1/messages"
         system, messages = split_system(req)
@@ -93,7 +98,12 @@ class AnthropicProvider:
 
         client = self._client or httpx
         try:
-            resp = client.post(url, json=payload, headers=headers, timeout=timeout_s)
+            resp = client.post(
+                url,
+                json=payload,
+                headers=headers,
+                timeout=build_timeout(timeout_s, connect_timeout_s),
+            )
         except httpx.HTTPError as e:
             raise ProviderError(classify_httpx_exception(e)) from e
 

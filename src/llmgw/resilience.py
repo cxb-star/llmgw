@@ -23,9 +23,7 @@ from llmgw.pricing import compute_cost, per_token_from_million
 from llmgw.providers.base import Provider, ProviderError, ProviderResult
 
 # v2 §5.3：这些失败是"请求的问题"，不是"部署的问题"，不计数、不冷却
-NON_COUNTING_FAILURES = frozenset(
-    {"bad_request", "not_found", "context_window", "content_policy"}
-)
+NON_COUNTING_FAILURES = frozenset({"bad_request", "not_found", "context_window", "content_policy"})
 
 
 # --------------------------------------------------------------------------
@@ -122,8 +120,12 @@ def _now_iso() -> str:
 
 
 def _event(
-    kind: str, src: str | None, dst: str | None, depth: int | None,
-    failure_kind: str | None, detail: dict,
+    kind: str,
+    src: str | None,
+    dst: str | None,
+    depth: int | None,
+    failure_kind: str | None,
+    detail: dict,
 ) -> dict:
     return {
         "ts": _now_iso(),
@@ -343,22 +345,35 @@ class CooldownManager:
         return max(0.0, self.cfg.default_s)
 
     def _cool(
-        self, dep: DeploymentCfg, duration: float, level: int, reason: str,
+        self,
+        dep: DeploymentCfg,
+        duration: float,
+        level: int,
+        reason: str,
         events: list[dict] | None,
     ) -> None:
         until = self.clock.wall() + duration
         self._set(dep.id, "cooling", until, level, reason)
         if events is not None:
             events.append(
-                _event("cooldown_set", dep.id, None, None, reason,
-                       {"duration_s": duration, "level": level})
+                _event(
+                    "cooldown_set",
+                    dep.id,
+                    None,
+                    None,
+                    reason,
+                    {"duration_s": duration, "level": level},
+                )
             )
 
     def _lone_protected(self, group_size: int) -> bool:
         return group_size <= 1 and self.cfg.error_rate.protect_lone_deployment
 
     def record_failure(
-        self, dep: DeploymentCfg, info: FailureInfo, group_size: int,
+        self,
+        dep: DeploymentCfg,
+        info: FailureInfo,
+        group_size: int,
         events: list[dict] | None = None,
     ) -> None:
         now = self.clock.wall()
@@ -386,12 +401,9 @@ class CooldownManager:
         cutoff = now - self.cfg.fail_window_s
         times[:] = [t for t in times if t >= cutoff]
         times.append(now)
-        allowed = self.cfg.allowed_fails.get(
-            info.kind, self.cfg.allowed_fails.get("server", 3)
-        )
+        allowed = self.cfg.allowed_fails.get(info.kind, self.cfg.allowed_fails.get("server", 3))
         if len(times) > allowed:
-            self._cool(dep, self._base_duration(dep, info), 0, f"allowed_fails:{info.kind}",
-                       events)
+            self._cool(dep, self._base_duration(dep, info), 0, f"allowed_fails:{info.kind}", events)
             return
 
         # 错误率规则（单部署组默认受保护）
@@ -403,9 +415,7 @@ class CooldownManager:
             if fails / len(calls) >= self.cfg.error_rate.threshold:
                 self._cool(dep, self._base_duration(dep, info), 0, "error_rate", events)
 
-    def record_success(
-        self, dep: DeploymentCfg, events: list[dict] | None = None
-    ) -> None:
+    def record_success(self, dep: DeploymentCfg, events: list[dict] | None = None) -> None:
         self._probes.discard(dep.id)
         for key in [k for k in self._fail if k[0] == dep.id]:
             del self._fail[key]
@@ -415,8 +425,7 @@ class CooldownManager:
             self._clear(dep.id)
             if events is not None:
                 events.append(
-                    _event("cooldown_cleared", dep.id, None, None, "success",
-                           {"level": st[2]})
+                    _event("cooldown_cleared", dep.id, None, None, "success", {"level": st[2]})
                 )
 
     # ---- 演示/测试辅助 ----
@@ -480,6 +489,7 @@ class RetryRunner:
         deadline: float,
         attempts: list[Attempt],
         events: list[dict],
+        timeout_s: float | None = None,
     ) -> GroupSuccess:
         group = self.config.groups.get(group_name)
         if group is None or not group.deployments:
@@ -497,10 +507,17 @@ class RetryRunner:
                 dep = self.cooldowns.select(deployments, exclude=set())
             if dep is None:
                 raise AllCooledDown(group_name, self.cooldowns.soonest_recovery(group_name))
-            timeout = min(self.config.router.timeout_s, remaining)
+            timeout = min(
+                timeout_s if timeout_s is not None else self.config.router.timeout_s, remaining
+            )
             t_call = self.clock.now()
             try:
-                result = self._provider(dep).call(dep, req, timeout_s=timeout)
+                result = self._provider(dep).call(
+                    dep,
+                    req,
+                    timeout_s=timeout,
+                    connect_timeout_s=self.config.router.connect_timeout_s,
+                )
             except ProviderError as e:
                 latency_ms = self._ms(t_call)
                 # 先记账，再决策（v2 §3.4）
@@ -526,8 +543,13 @@ class RetryRunner:
                 )
                 attempts.append(
                     Attempt(
-                        hop=hop, group=group_name, deployment_id=dep.id, retry_n=retry_n,
-                        ok=False, failure=e.failure, wait_before_next_s=decision.wait_s,
+                        hop=hop,
+                        group=group_name,
+                        deployment_id=dep.id,
+                        retry_n=retry_n,
+                        ok=False,
+                        failure=e.failure,
+                        wait_before_next_s=decision.wait_s,
                         latency_ms=latency_ms,
                     )
                 )
@@ -543,12 +565,22 @@ class RetryRunner:
             latency_ms = self._ms(t_call)
             self.cooldowns.record_success(dep, events=events)
             price = per_token_from_million(dep.price_map())
-            cost_usd, cost_status = compute_cost(result.usage, price)
+            cost_usd, cost_status = compute_cost(
+                result.usage, price, provider_cost=result.provider_cost
+            )
             attempts.append(
                 Attempt(
-                    hop=hop, group=group_name, deployment_id=dep.id, retry_n=retry_n,
-                    ok=True, failure=None, wait_before_next_s=0.0, latency_ms=latency_ms,
-                    usage=result.usage, cost_usd=cost_usd, cost_status=cost_status,
+                    hop=hop,
+                    group=group_name,
+                    deployment_id=dep.id,
+                    retry_n=retry_n,
+                    ok=True,
+                    failure=None,
+                    wait_before_next_s=0.0,
+                    latency_ms=latency_ms,
+                    usage=result.usage,
+                    cost_usd=cost_usd,
+                    cost_status=cost_status,
                 )
             )
             return GroupSuccess(result=result, deployment=dep, group=group_name, depth=hop)
@@ -563,16 +595,23 @@ class RetryRunner:
         attempts: list[Attempt],
         events: list[dict],
         deadline: float,
+        timeout_s: float | None = None,
     ) -> GroupSuccess:
         visited = set(visited or ()) | {group_name}
         try:
             return self.run_group(
-                req, group_name, hop=hop, deadline=deadline, attempts=attempts, events=events
+                req,
+                group_name,
+                hop=hop,
+                deadline=deadline,
+                attempts=attempts,
+                events=events,
+                timeout_s=timeout_s,
             )
         except (GiveUp, AllCooledDown) as e:
             failure = e.failure if isinstance(e, GiveUp) else None
             kind = failure.kind if failure else None
-            targets = self.config.fallback_targets(group_name, kind)
+            targets = self.config.fallback_targets(group_name, kind, task=req.task)
             for target in targets:
                 if target.group in visited:
                     continue  # 防止 A→B→A 环
@@ -580,14 +619,26 @@ class RetryRunner:
                     break  # 链太长，拖死 deadline
                 overrides = target.overrides()
                 events.append(
-                    _event("fallback", group_name, target.group, hop + 1, kind,
-                           {"overrides": overrides})
+                    _event(
+                        "fallback",
+                        group_name,
+                        target.group,
+                        hop + 1,
+                        kind,
+                        {"overrides": overrides},
+                    )
                 )
                 new_req = req.model_copy(update=overrides) if overrides else req
                 try:
                     return self.run_with_fallbacks(
-                        new_req, target.group, hop=hop + 1, visited=visited,
-                        attempts=attempts, events=events, deadline=deadline,
+                        new_req,
+                        target.group,
+                        hop=hop + 1,
+                        visited=visited,
+                        attempts=attempts,
+                        events=events,
+                        deadline=deadline,
+                        timeout_s=timeout_s,
                     )
                 except (AllModelsFailed, AllCooledDown, ProviderError):
                     continue  # 这个目标也不行，试下一个

@@ -64,7 +64,8 @@ copy llmgw.example.yaml llmgw.yaml       # 然后填真实模型名与单价（U
   （文件内有 `_note`），适配器只有 `httpx.MockTransport` 覆盖。拿到有效 key 后重跑 `probes/probe_usage.py`
   并用真实响应覆盖夹具。
 - **只支持 `single` 策略**：`gate` / `cascade` 尚未实现，`gateway.py` 对非 `single` 直接报错。
-- **无本地缓存**：`cache.py` / `prompt_builder` 未创建。
+- **无本地缓存**：`cache.py` / `prompt_builder` 未创建。为免误解，`cache.enabled: true`
+  现在会被配置校验直接拒绝（要么接线、要么明确写 `false`），不会假装已开启。
 - **无看板**：`report.py` 未创建；`doctor` 目前只做计价健康度检查。
 - 失败请求的成本会被低估（失败调用通常没有 usage）。
 - 冷却的计数窗口在内存，状态落 SQLite；跨进程可见的是冷却状态，不是失败计数。
