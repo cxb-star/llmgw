@@ -33,13 +33,13 @@ class Message(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    task: str                            # 必填：任务名，路由与统计的主键
+    task: str  # 必填：任务名，路由与统计的主键
     messages: list[Message]
     temperature: float = 0.0
     max_tokens: int = 1024
-    cache: bool | None = None           # None=按默认规则；True/False=强制
+    cache: bool | None = None  # None=按默认规则；True/False=强制
     response_format: ResponseFormat = "text"
-    metadata: dict[str, str] = {}       # 业务标签，入库但不参与缓存键
+    metadata: dict[str, str] = {}  # 业务标签，入库但不参与缓存键
 
 
 class Usage(BaseModel):
@@ -73,10 +73,11 @@ class FailureInfo(BaseModel):
 class Attempt(BaseModel):
     """一次真实发出的请求（v2 §2.4 取代 v1 的 Attempt）。"""
 
-    hop: int                        # 第几跳 fallback，0 表示起始组
+    hop: int  # 第几跳 fallback，0 表示起始组
     group: str
     deployment_id: str
-    retry_n: int                   # 本组内第几次尝试，从 0 开始
+    retry_n: int  # 本组内第几次尝试，从 0 开始
+    stage: str = "main"  # main | gate（gate 策略的难度判定本身也计费）
     ok: bool
     failure: FailureInfo | None = None
     wait_before_next_s: float = 0.0  # 失败后实际睡了多久（0 表示立刻换地方或未重试）
@@ -88,15 +89,15 @@ class Attempt(BaseModel):
 
 class ChatResponse(BaseModel):
     text: str
-    model: str                      # 最终产出内容的部署的模型名
+    model: str  # 最终产出内容的部署的模型名
     usage: Usage
-    cost_usd: float                 # 本次请求所有 attempt 的成本总和
-    latency_ms: int                 # 端到端
+    cost_usd: float  # 本次请求所有 attempt 的成本总和
+    latency_ms: int  # 端到端
     local_cache_hit: bool
     fallback_used: bool
     attempts: list[Attempt]
-    fallback_depth: int = 0         # 第几跳 fallback（0 表示没跳组）
-    route_reason: str               # 例如 "single:cheap" / "gate:hard->strong" / "cascade"
+    fallback_depth: int = 0  # 第几跳 fallback（0 表示没跳组）
+    route_reason: str  # 例如 "single:cheap" / "gate:hard->strong" / "cascade"
     final_group: str = ""
     final_deployment_id: str = ""
 
@@ -106,5 +107,3 @@ class Decision(BaseModel):
 
     action: Literal["retry", "fallback", "raise"]
     wait_s: float = 0.0
-
-

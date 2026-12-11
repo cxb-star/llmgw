@@ -58,6 +58,22 @@ copy llmgw.example.yaml llmgw.yaml       # 然后填真实模型名与单价（U
 .venv\Scripts\python.exe examples\fake_demo.py
 ```
 
+## 路由策略
+
+任务在 `tasks` 里选策略，业务调用方不需要知道用的是哪种。
+
+| 策略 | 行为 | 配置字段 |
+|---|---|---|
+| `single` | 固定一组 | `primary` |
+| `gate` | 便宜模型先判 difficulty，简单留便宜组，困难升级 | `gate_model` / `easy_model` / `hard_model` |
+| `cascade` | 便宜组先答，校验不过再升级 | `first` / `escalate_to` / `validator` |
+
+- `gate` 的判定本身是一次真实调用，单独记 `stage=gate`，成本与主调用分开
+- 判定失败时按"困难"保守处理——宁可多花钱，也不把难题交给便宜模型
+- `gate_chars`（默认 800）限制判定只看用户内容的前 N 个字符，避免判定比正式调用还贵
+- `cascade` 目前只支持 `validator: json_valid`；升级后不再校验，避免死循环
+- 升级与判定都会写 `routing_events`，看板可据此算 gate 效益
+
 ## 缓存
 
 `llmgw.yaml` 里 `cache.enabled: true` 打开本地精确缓存：键由任务、组、消息内容与
@@ -77,7 +93,6 @@ copy llmgw.example.yaml llmgw.yaml       # 然后填真实模型名与单价（U
 - **Anthropic 口径未实测**：探针 key 返回 401，`tests/fixtures/usage_anthropic.json` 是构造数据
   （文件内有 `_note`），适配器只有 `httpx.MockTransport` 覆盖。拿到有效 key 后重跑 `probes/probe_usage.py`
   并用真实响应覆盖夹具。
-- **只支持 `single` 策略**：`gate` / `cascade` 尚未实现，`gateway.py` 对非 `single` 直接报错。
 - **本地缓存默认关闭**：`cache.enabled` 默认为 `false`。打开后命中即 0 成本、不写
   `attempts`（没有真实请求），只在 `calls` 记一行并写 `saved_usd`。计价不完整
   （`missing_price` / `no_usage`）的结果不进缓存。

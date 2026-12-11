@@ -490,6 +490,7 @@ class RetryRunner:
         attempts: list[Attempt],
         events: list[dict],
         timeout_s: float | None = None,
+        stage: str = "main",
     ) -> GroupSuccess:
         group = self.config.groups.get(group_name)
         if group is None or not group.deployments:
@@ -551,6 +552,7 @@ class RetryRunner:
                         failure=e.failure,
                         wait_before_next_s=decision.wait_s,
                         latency_ms=latency_ms,
+                        stage=stage,
                     )
                 )
                 if decision.action == "raise":
@@ -581,6 +583,7 @@ class RetryRunner:
                     usage=result.usage,
                     cost_usd=cost_usd,
                     cost_status=cost_status,
+                    stage=stage,
                 )
             )
             return GroupSuccess(result=result, deployment=dep, group=group_name, depth=hop)
@@ -596,6 +599,7 @@ class RetryRunner:
         events: list[dict],
         deadline: float,
         timeout_s: float | None = None,
+        stage: str = "main",
     ) -> GroupSuccess:
         visited = set(visited or ()) | {group_name}
         try:
@@ -607,6 +611,7 @@ class RetryRunner:
                 attempts=attempts,
                 events=events,
                 timeout_s=timeout_s,
+                stage=stage,
             )
         except (GiveUp, AllCooledDown) as e:
             failure = e.failure if isinstance(e, GiveUp) else None
@@ -639,6 +644,7 @@ class RetryRunner:
                         events=events,
                         deadline=deadline,
                         timeout_s=timeout_s,
+                        stage=stage,
                     )
                 except (AllModelsFailed, AllCooledDown, ProviderError):
                     continue  # 这个目标也不行，试下一个

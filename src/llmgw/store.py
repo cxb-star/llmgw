@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS attempts (
   grp TEXT NOT NULL,
   deployment_id TEXT NOT NULL,
   retry_n INTEGER NOT NULL,
+  stage TEXT NOT NULL DEFAULT 'main',
   ok INTEGER NOT NULL,
   error_kind TEXT, status_code INTEGER, retry_after_s REAL, wait_before_next_s REAL,
   latency_ms INTEGER,
@@ -104,6 +105,7 @@ _ATTEMPT_COLS = (
     "grp",
     "deployment_id",
     "retry_n",
+    "stage",
     "ok",
     "error_kind",
     "status_code",
@@ -123,6 +125,7 @@ _ATTEMPT_COLS = (
 # 建表之后按需补齐的列：(表, 列, 定义)。CREATE TABLE IF NOT EXISTS 不会改旧库。
 _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("calls", "saved_usd", "REAL NOT NULL DEFAULT 0"),
+    ("attempts", "stage", "TEXT NOT NULL DEFAULT 'main'"),
 )
 
 

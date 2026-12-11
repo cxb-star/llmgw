@@ -1,9 +1,10 @@
 """Gateway.chat() 主流程。
 
-T1.4 是最小的 single 无重试流程；T1.5~T1.7 接入重试 / fallback / 冷却：
-- 解析路由 → single 策略的 primary 组。
-- 由 :class:`~llmgw.resilience.RetryRunner` 走"组内重试 → 换组 fallback"。
+- 解析任务策略（single / gate / cascade）→ 得到 :class:`~llmgw.routing.RoutePlan`。
+- 由 :class:`~llmgw.resilience.RetryRunner` 统一走"组内重试 → 换组 fallback"。
+  策略层只决定走哪一组、是否升级，不自带重试循环。
 - 计价入库（calls + attempts + routing_events，同一事务）；失败的调用也入库。
+- 本地精确缓存命中时只写一行 calls（不写 attempts）。
 """
 
 from __future__ import annotations
@@ -22,8 +23,17 @@ from llmgw.resilience import (
     Clock,
     CooldownManager,
     DeadlineExceeded,
+    GroupSuccess,
     RealClock,
     RetryRunner,
+    _event,
+)
+from llmgw.routing import (
+    RoutePlan,
+    gate_prompt_for,
+    parse_gate_verdict,
+    plan_for,
+    validate_output,
 )
 from llmgw.store import Store
 
@@ -31,6 +41,11 @@ from llmgw.store import Store
 def now_iso() -> str:
     """UTC 的 ISO8601 字符串（§0.2 共同约定）。"""
     return datetime.now(UTC).isoformat()
+
+
+def _route_event(kind: str, src: str | None, dst: str | None, detail: str | None) -> dict:
+    """策略层事件：gate 判定 / cascade 升级。detail 进 detail_json，不占 failure_kind。"""
+    return _event(kind, src, dst, None, None, {"detail": detail} if detail else {})
 
 
 class Gateway:
@@ -58,9 +73,8 @@ class Gateway:
     def chat(self, req: ChatRequest) -> ChatResponse:
         trace_id = uuid.uuid4().hex
         t0 = self.clock.now()
-        task = self._resolve_task(req.task)
-        start_group = task.primary
-        assert start_group is not None  # _resolve_task 已保证
+        _, plan = self._resolve_task(req.task)
+        start_group = plan.start_group
 
         attempts: list[Attempt] = []
         events: list[dict] = []
@@ -97,22 +111,15 @@ class Gateway:
                     final_deployment_id=hit.deployment_id,
                 )
 
+        route_reason = f"single:{start_group}"
         try:
-            success = self.runner.run_with_fallbacks(
-                req,
-                start_group,
-                hop=0,
-                visited=set(),
-                attempts=attempts,
-                events=events,
-                deadline=deadline,
-                timeout_s=self.config.task_timeout_s(req.task),
-            )
+            success = self._route(req, plan, attempts, events, deadline)
             final_group = success.group
             final_deployment_id = success.deployment.id
             depth = success.depth
             ok = True
             record = True
+            route_reason = self._route_reason(plan, start_group, final_group)
             if key is not None and self.cache is not None and attempts:
                 last = attempts[-1]
                 self.cache.put(
@@ -133,10 +140,10 @@ class Gateway:
                 cost_usd=sum(a.cost_usd for a in attempts),
                 latency_ms=self._ms(t0),
                 local_cache_hit=False,
-                fallback_used=depth > 0,
+                fallback_used=plan.policy != "single" or depth > 0,
                 fallback_depth=depth,
                 attempts=list(attempts),
-                route_reason=f"single:{start_group}" + (f"->{final_group}" if depth else ""),
+                route_reason=route_reason,
                 final_group=final_group,
                 final_deployment_id=final_deployment_id,
             )
@@ -180,12 +187,165 @@ class Gateway:
                     "local_cache_hit": 0,
                     "saved_usd": 0.0,
                     "fallback_depth": depth,
-                    "route_reason": f"single:{start_group}" + (f"->{final_group}" if depth else ""),
+                    "route_reason": route_reason,
                     "metadata_json": json.dumps(req.metadata, ensure_ascii=False),
                 }
                 self.store.record(call, [self._attempt_row(a) for a in attempts], events)
 
     # ---- 内部 ----
+
+    def _route(
+        self,
+        req: ChatRequest,
+        plan: RoutePlan,
+        attempts: list[Attempt],
+        events: list[dict],
+        deadline: float,
+    ) -> GroupSuccess:
+        """按策略执行；判定与升级各走一次完整的重试/fallback。"""
+        timeout_s = self.config.task_timeout_s(req.task)
+
+        if plan.policy == "single":
+            return self.runner.run_with_fallbacks(
+                req,
+                plan.start_group,
+                hop=0,
+                visited=set(),
+                attempts=attempts,
+                events=events,
+                deadline=deadline,
+                timeout_s=timeout_s,
+            )
+
+        if plan.policy == "gate":
+            hard = self._run_gate(req, plan, attempts, events, deadline, timeout_s)
+            group = plan.upgrade_group if hard else plan.start_group
+            target = group or plan.start_group
+            if plan.upgrade_group and group != plan.start_group:
+                events.append(
+                    _route_event("gate", plan.gate_group or plan.start_group, target, "hard")
+                )
+            return self.runner.run_with_fallbacks(
+                req,
+                target,
+                hop=0,
+                visited=set(),
+                attempts=attempts,
+                events=events,
+                deadline=deadline,
+                timeout_s=timeout_s,
+            )
+
+        if plan.policy == "cascade":
+            return self._run_cascade(req, plan, attempts, events, deadline, timeout_s)
+
+        raise ConfigError([f"未实现的策略: {plan.policy}"])
+
+    def _run_gate(
+        self,
+        req: ChatRequest,
+        plan: RoutePlan,
+        attempts: list[Attempt],
+        events: list[dict],
+        deadline: float,
+        timeout_s: float | None,
+    ) -> bool:
+        """用便宜模型判难度，返回是否困难。判定失败时按"困难"保守处理。"""
+        task_cfg = self._task_cfg(req.task)
+        gate_req = req.model_copy(update={"messages": gate_prompt_for(task_cfg, req)})
+        try:
+            result = self.runner.run_with_fallbacks(
+                gate_req,
+                plan.gate_group or plan.start_group,
+                hop=0,
+                visited=set(),
+                attempts=attempts,
+                events=events,
+                deadline=deadline,
+                timeout_s=timeout_s,
+                stage="gate",
+            )
+        except (AllModelsFailed, AllCooledDown, DeadlineExceeded, ProviderError) as e:
+            events.append(_route_event("gate_failed", plan.gate_group, None, type(e).__name__))
+            return True  # 判不了就当难题，宁可多花钱
+        verdict = parse_gate_verdict(result.result.text)
+        events.append(
+            _route_event(
+                "gate_verdict",
+                plan.gate_group,
+                plan.upgrade_group if verdict else plan.start_group,
+                "hard" if verdict else "easy",
+            )
+        )
+        return verdict
+
+    def _run_cascade(
+        self,
+        req: ChatRequest,
+        plan: RoutePlan,
+        attempts: list[Attempt],
+        events: list[dict],
+        deadline: float,
+        timeout_s: float | None,
+    ) -> GroupSuccess:
+        """便宜组先答；校验不过则升级。升级后不再校验（否则会死循环）。"""
+        first = self.runner.run_with_fallbacks(
+            req,
+            plan.start_group,
+            hop=0,
+            visited=set(),
+            attempts=attempts,
+            events=events,
+            deadline=deadline,
+            timeout_s=timeout_s,
+        )
+        check = validate_output(plan.validator, first.result.text)
+        if check.ok:
+            events.append(_route_event("cascade_pass", plan.start_group, None, "ok"))
+            return first
+        if plan.upgrade_group is None:
+            events.append(_route_event("cascade_fail", plan.start_group, None, check.reason))
+            return first  # 没有升级目标，把首答交出去
+        events.append(
+            _route_event("cascade_escalate", plan.start_group, plan.upgrade_group, check.reason)
+        )
+        upgraded = self.runner.run_with_fallbacks(
+            req,
+            plan.upgrade_group,
+            hop=first.depth + 1,
+            visited={plan.start_group},
+            attempts=attempts,
+            events=events,
+            deadline=deadline,
+            timeout_s=timeout_s,
+        )
+        return GroupSuccess(
+            result=upgraded.result,
+            deployment=upgraded.deployment,
+            group=upgraded.group,
+            depth=upgraded.depth,
+        )
+
+    def _task_cfg(self, name: str) -> TaskCfg:
+        task = self.config.tasks.get(name) or self.config.tasks.get("_default")
+        if task is None:
+            raise ConfigError([f"task '{name}' 未定义，且没有 _default 任务"])
+        return task
+
+    @staticmethod
+    def _route_reason(plan: RoutePlan, start_group: str, final_group: str) -> str:
+        if plan.policy == "single":
+            return f"single:{start_group}" + (
+                f"->{final_group}" if final_group != start_group else ""
+            )
+        if plan.policy == "gate":
+            via = "easy" if final_group == plan.start_group else "hard"
+            return f"gate:{via}->{final_group}"
+        if plan.policy == "cascade":
+            if final_group == plan.start_group:
+                return f"cascade:{plan.start_group}"
+            return f"cascade:{plan.start_group}->{final_group}"
+        return f"{plan.policy}:{final_group}"
 
     def _cache_call_row(
         self, trace_id: str, req: ChatRequest, group: str, hit, latency_ms: int
@@ -213,15 +373,11 @@ class Gateway:
             "metadata_json": json.dumps(req.metadata, ensure_ascii=False),
         }
 
-    def _resolve_task(self, name: str) -> TaskCfg:
-        task = self.config.tasks.get(name) or self.config.tasks.get("_default")
-        if task is None:
-            raise ConfigError([f"task '{name}' 未定义，且没有 _default 任务"])
-        if task.policy != "single":
-            raise ConfigError([f"目前只支持 single 策略，task '{name}' 是 {task.policy}"])
-        if not task.primary:
-            raise ConfigError([f"task '{name}' 缺 primary 组"])
-        return task
+    def _resolve_task(self, name: str) -> tuple[TaskCfg, RoutePlan]:
+        """解析任务与路由计划；策略参数不齐时在发请求之前就报错。"""
+        task = self._task_cfg(name)
+        plan = plan_for(name, task)
+        return task, plan
 
     def _ms(self, t0: float) -> int:
         return int((self.clock.now() - t0) * 1000)
@@ -236,6 +392,7 @@ class Gateway:
             "grp": a.group,
             "deployment_id": a.deployment_id,
             "retry_n": a.retry_n,
+            "stage": a.stage,
             "ok": int(a.ok),
             "error_kind": f.kind if f else None,
             "status_code": f.status if f else None,

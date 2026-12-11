@@ -186,11 +186,13 @@ def chat(
     if show_attempts:
         for i, a in enumerate(resp.attempts, 1):
             tag = "ok" if a.ok else f"fail:{a.failure.kind if a.failure else '?'}"
+            where = a.group if a.stage == "main" else f"[{a.stage}] {a.group}"
             typer.echo(
-                f"  #{i} {a.group}/{a.deployment_id} retry={a.retry_n} {tag}"
+                f"  #{i} {where}/{a.deployment_id} retry={a.retry_n} {tag}"
                 f" ${a.cost_usd:.8f} {a.latency_ms}ms",
                 err=True,
             )
+        typer.echo(f"  路由: {resp.route_reason}", err=True)
     if verbose:
         typer.echo(f"落库: {'(未落库)' if no_record else db_path}", err=True)
 

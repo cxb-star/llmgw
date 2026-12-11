@@ -35,6 +35,7 @@ def _attempt(**over) -> dict:
         "grp": "cheap",
         "deployment_id": "cheap-a",
         "retry_n": 0,
+        "stage": "main",
         "ok": 1,
         "error_kind": None,
         "status_code": None,

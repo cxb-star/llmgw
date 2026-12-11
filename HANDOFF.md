@@ -140,6 +140,28 @@
 - `calls` 表新增 `saved_usd` 列；`store._migrate()` 用 `ALTER TABLE` 幂等补列，老库可直接用。
 - 缓存默认**关闭**（改变计费行为的能力不应默认开）。
 
+### 3.8 阶段 C 路由策略已实现（本轮现场验证，2026-12-11）
+
+新文件：`src/llmgw/routing.py`、`tests/test_routing.py`。
+
+| 门 C 验收 | 结果 | 验证方式 |
+|---|---|---|
+| 三种策略各有端到端测试 | ✅ | `single` / `gate` / `cascade` 各有用例；CLI 实跑三条命令均退 0 |
+| gate 判定与升级路径可断言 | ✅ | easy 留 cheap（`gate:easy->cheap`）、hard 升 strong（`gate:hard->strong`） |
+| cascade 升级路径可断言 | ✅ | 校验失败升组（`cascade:cheap->strong`），升级后不再校验 |
+| 同任务换策略只改配置 | ✅ | `test_switching_policy_is_config_only` |
+
+实现要点：
+
+- 策略层只决定"走哪一组、是否升级"，重试/fallback 仍由 `RetryRunner` 统一执行。
+- gate 的判定是一次真实调用，`Attempt.stage="gate"`，`attempts` 表新增 `stage` 列
+  （`_migrate()` 幂等补列）；看板可把判定成本与主调用分开。
+- 判定失败（所有组都挂）时按 **hard** 保守处理。
+- `gate_chars` 默认 800，判定只看用户内容前缀。
+- `cascade` 校验器仅 `json_valid`（支持 ```json 围栏）；升级后不再校验。
+- 策略事件写 `routing_events`：`gate_verdict` / `gate_failed` /
+  `cascade_pass` / `cascade_escalate` / `cascade_fail`。
+
 ### 3.4 仍未完成
 
 | 项 | 状态 | 说明 |
@@ -148,7 +170,7 @@
 | ~~`doctor`~~ | ✅ 已补 | 4 条计价异常检查 + cost_status 分布 + 冷却统计；`--json` 可解析 |
 | ~~配置"假开关"~~ | ✅ 已接线（2026-12-11） | `cache.enabled` / `connect_timeout_s` / `task.timeout_s` / `task.fallbacks` / `provider_cost` 五处，见 §3.6 |
 | ~~`cache.py` / `prompt_builder`~~ | ✅ 已实现（阶段 B） | 本地精确缓存 + 前缀排序 + 污染检测，见 §3.7 |
-| `gate` / `cascade` 策略 | ❌ 未实现（下一个） | `gateway.py` 对非 `single` 直接抛 `ConfigError` |
+| ~~`gate` / `cascade` 策略~~ | ✅ 已实现（阶段 C） | 三种策略端到端可跑，见 §3.8 |
 | `report.py`（看板） | ❌ 未创建 | 11 个面板均无 |
 | `proxy.py` | ❌ 未创建 | 可选 |
 | 缓存命中率的面板 | ⚠️ 仅 CLI | `doctor` 已输出命中率与节省；看板未做 |
