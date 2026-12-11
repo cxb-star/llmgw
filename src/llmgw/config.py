@@ -168,8 +168,11 @@ class CooldownCfg(BaseModel):
 
 
 class CacheCfg(BaseModel):
-    """本地缓存配置。``cache.py`` 尚未实现（plan.md 阶段 B），
-    ``enabled: true`` 会在加载时被拒绝，避免"配了以为开了"。"""
+    """本地精确缓存（``cache.py``，plan.md 阶段 B）。
+
+    ``enabled`` 默认关闭：缓存会改变计费行为（命中即 0 成本），
+    应当由使用方明确打开。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -374,14 +377,7 @@ def validate_dict(cfg: dict[str, Any]) -> list[str]:
     # 6. tasks 引用的组必须存在
     _validate_task_refs(model, errors)
 
-    # 7. 尚未实现的能力不能被"静默开启"：cache.enabled 会被拒绝（plan.md 阶段 B）
-    if model.cache.enabled:
-        errors.append(
-            "cache.enabled=true 暂不支持：本地缓存尚未实现（plan.md 阶段 B），"
-            "请设为 false，否则会以为开了缓存但实际每次都出网"
-        )
-
-    # 8. 任务级超时必须小于 deadline，否则 deadline 规则会被绕过
+    # 7. 任务级超时必须小于 deadline，否则 deadline 规则会被绕过
     for tname, t in model.tasks.items():
         if t.timeout_s is not None and t.timeout_s >= router.deadline_s:
             errors.append(

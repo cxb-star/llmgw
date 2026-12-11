@@ -19,6 +19,7 @@ from pathlib import Path
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS calls (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,6 +35,7 @@ CREATE TABLE IF NOT EXISTS calls (
   cost_usd REAL NOT NULL DEFAULT 0,
   latency_ms INTEGER,
   local_cache_hit INTEGER NOT NULL DEFAULT 0,
+  saved_usd REAL NOT NULL DEFAULT 0,
   fallback_depth INTEGER NOT NULL DEFAULT 0,
   route_reason TEXT,
   metadata_json TEXT
@@ -79,16 +81,57 @@ CREATE INDEX IF NOT EXISTS idx_events_ts ON routing_events(ts);
 """
 
 _CALL_COLS = (
-    "trace_id", "ts", "task", "stage", "start_group", "final_group",
-    "final_deployment_id", "ok", "error_kind", "cost_usd", "latency_ms",
-    "local_cache_hit", "fallback_depth", "route_reason", "metadata_json",
+    "trace_id",
+    "ts",
+    "task",
+    "stage",
+    "start_group",
+    "final_group",
+    "final_deployment_id",
+    "ok",
+    "error_kind",
+    "cost_usd",
+    "latency_ms",
+    "local_cache_hit",
+    "saved_usd",
+    "fallback_depth",
+    "route_reason",
+    "metadata_json",
 )
 _ATTEMPT_COLS = (
-    "ts", "hop", "grp", "deployment_id", "retry_n", "ok", "error_kind",
-    "status_code", "retry_after_s", "wait_before_next_s", "latency_ms",
-    "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
-    "cost_usd", "cost_status", "price_version",
+    "ts",
+    "hop",
+    "grp",
+    "deployment_id",
+    "retry_n",
+    "ok",
+    "error_kind",
+    "status_code",
+    "retry_after_s",
+    "wait_before_next_s",
+    "latency_ms",
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "cost_usd",
+    "cost_status",
+    "price_version",
 )
+
+
+# 建表之后按需补齐的列：(表, 列, 定义)。CREATE TABLE IF NOT EXISTS 不会改旧库。
+_ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("calls", "saved_usd", "REAL NOT NULL DEFAULT 0"),
+)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """幂等加列：老库升级后仍能直接用，不需要删库。"""
+    for table, column, ddl in _ADDED_COLUMNS:
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
 
 def default_db_path() -> Path:
@@ -115,6 +158,7 @@ class Store:
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+            _migrate(conn)
             conn.commit()
         finally:
             conn.close()

@@ -12,6 +12,7 @@ import json
 import uuid
 from datetime import UTC, datetime
 
+from llmgw.cache import CacheStore, cache_key
 from llmgw.config import ConfigError, LLMGWConfig, TaskCfg
 from llmgw.models import Attempt, ChatRequest, ChatResponse
 from llmgw.providers.base import Provider, ProviderError
@@ -46,6 +47,11 @@ class Gateway:
         self.clock = clock or RealClock()
         self.cooldowns = CooldownManager(config, self.store.db_path, self.clock)
         self.runner = RetryRunner(config, self.providers, self.cooldowns, self.clock)
+        self.cache = (
+            CacheStore(self.store.db_path, config.cache.ttl_s, self.clock)
+            if config.cache.enabled
+            else None
+        )
 
     # ---- 对外入口 ----
 
@@ -66,6 +72,31 @@ class Gateway:
         final_group = start_group
         final_deployment_id = ""
 
+        # 本地精确缓存：只在显式开启时查（cache.enabled 由校验保证与实现一致）
+        want_cache = self.cache is not None and req.cache is not False
+        key = cache_key(req.task, start_group, req) if want_cache else None
+        if key is not None and self.cache is not None:
+            hit = self.cache.get(key)
+            if hit is not None:
+                self.store.record(
+                    self._cache_call_row(trace_id, req, start_group, hit, self._ms(t0)),
+                    [],
+                    [],
+                )
+                return ChatResponse(
+                    text=hit.text,
+                    model=hit.model,
+                    usage=hit.usage,
+                    cost_usd=0.0,
+                    latency_ms=self._ms(t0),
+                    local_cache_hit=True,
+                    fallback_used=False,
+                    attempts=[],
+                    route_reason=f"cache:{start_group}",
+                    final_group=start_group,
+                    final_deployment_id=hit.deployment_id,
+                )
+
         try:
             success = self.runner.run_with_fallbacks(
                 req,
@@ -82,6 +113,19 @@ class Gateway:
             depth = success.depth
             ok = True
             record = True
+            if key is not None and self.cache is not None and attempts:
+                last = attempts[-1]
+                self.cache.put(
+                    key,
+                    task=req.task,
+                    group=success.group,
+                    deployment_id=success.deployment.id,
+                    model=success.result.model,
+                    text=success.result.text,
+                    usage=success.result.usage,
+                    cost_usd=last.cost_usd,
+                    cost_status=last.cost_status,
+                )
             return ChatResponse(
                 text=success.result.text,
                 model=success.result.model,
@@ -134,6 +178,7 @@ class Gateway:
                     "cost_usd": sum(a.cost_usd for a in attempts),
                     "latency_ms": latency_ms,
                     "local_cache_hit": 0,
+                    "saved_usd": 0.0,
                     "fallback_depth": depth,
                     "route_reason": f"single:{start_group}" + (f"->{final_group}" if depth else ""),
                     "metadata_json": json.dumps(req.metadata, ensure_ascii=False),
@@ -141,6 +186,32 @@ class Gateway:
                 self.store.record(call, [self._attempt_row(a) for a in attempts], events)
 
     # ---- 内部 ----
+
+    def _cache_call_row(
+        self, trace_id: str, req: ChatRequest, group: str, hit, latency_ms: int
+    ) -> dict:
+        """命中缓存：写一行 calls，不写 attempts（没有真实的厂商请求）。
+
+        ``saved_usd`` 记的是"当时那次真实调用花了多少"，这样看板能直接对账。
+        """
+        return {
+            "trace_id": trace_id,
+            "ts": now_iso(),
+            "task": req.task,
+            "stage": "main",
+            "start_group": group,
+            "final_group": group,
+            "final_deployment_id": hit.deployment_id,
+            "ok": 1,
+            "error_kind": None,
+            "cost_usd": 0.0,
+            "latency_ms": latency_ms,
+            "local_cache_hit": 1,
+            "saved_usd": float(hit.cost_usd),
+            "fallback_depth": 0,
+            "route_reason": f"cache:{group}",
+            "metadata_json": json.dumps(req.metadata, ensure_ascii=False),
+        }
 
     def _resolve_task(self, name: str) -> TaskCfg:
         task = self.config.tasks.get(name) or self.config.tasks.get("_default")

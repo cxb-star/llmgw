@@ -32,14 +32,15 @@ from llmgw.store import Store
 # ---------------- cache.enabled 必须被拒绝，不能静默为真 ----------------
 
 
-def test_cache_enabled_true_is_rejected() -> None:
+def test_cache_enabled_true_is_accepted_now_that_it_is_implemented() -> None:
+    """阶段 B 之前这里会报错；缓存实现后必须能正常开启。"""
     errors = C.validate_dict({"cache": {"enabled": True}, "groups": {}, "providers": {}})
-    assert any("cache.enabled" in e for e in errors), errors
-
-
-def test_cache_enabled_false_is_accepted() -> None:
-    errors = C.validate_dict({"cache": {"enabled": False}, "groups": {}, "providers": {}})
     assert not errors, errors
+
+
+def test_cache_defaults_to_disabled() -> None:
+    """缓存改变计费行为，默认必须是关的。"""
+    assert C.CacheCfg().enabled is False
 
 
 # ---------------- connect_timeout_s 必须短于 timeout_s ----------------
@@ -293,9 +294,9 @@ def test_gateway_records_provider_reported_status(tmp_path) -> None:
 # ---------------- 示例配置必须自洽 ----------------
 
 
-def test_example_yaml_passes_loading(tmp_path) -> None:
-    """示例配置改过 cache.enabled 后仍要完整加载（不只是 validate_dict）。"""
+def test_example_yaml_passes_loading() -> None:
+    """示例配置要能完整加载（不只是 validate_dict）。"""
     from pathlib import Path
 
     cfg = load_config(Path(__file__).parent.parent / "llmgw.example.yaml")
-    assert cfg.cache.enabled is False
+    assert cfg.cache.enabled is True

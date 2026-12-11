@@ -19,6 +19,7 @@ def _call(**over) -> dict:
         "cost_usd": 0.0,
         "latency_ms": 10,
         "local_cache_hit": 0,
+        "saved_usd": 0.0,
         "fallback_depth": 0,
         "route_reason": "single:cheap",
         "metadata_json": "{}",
@@ -55,9 +56,7 @@ def _attempt(**over) -> dict:
 def _tables(db) -> set:
     conn = sqlite3.connect(str(db))
     try:
-        names = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        ).fetchall()
+        names = conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         return {n[0] for n in names}
     finally:
         conn.close()

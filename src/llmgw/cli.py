@@ -25,6 +25,7 @@ from llmgw.config import ConfigError, LLMGWConfig, load_config
 from llmgw.env import load_dotenv
 from llmgw.gateway import Gateway
 from llmgw.models import ChatRequest, Message
+from llmgw.prompt_builder import check_prefix_pollution
 from llmgw.providers.base import ProviderError
 from llmgw.providers.factory import build_providers, used_providers
 from llmgw.resilience import AllCooledDown, AllModelsFailed, DeadlineExceeded
@@ -165,9 +166,10 @@ def chat(
 
     typer.echo(resp.text)
     u = resp.usage
+    cache_tag = " [本地缓存命中]" if resp.local_cache_hit else ""
     typer.echo(
         f"\n--- task={req.task} group={resp.final_group} dep={resp.final_deployment_id}"
-        f" model={resp.model}",
+        f" model={resp.model}{cache_tag}",
         err=True,
     )
     typer.echo(
@@ -206,6 +208,8 @@ def _build_request(
     messages: list[Message] = []
     if system:
         messages.append(Message(role="system", content=system))
+        for w in check_prefix_pollution(messages):
+            typer.echo(f"注意: 系统提示可能破坏前缀缓存 —— {w.reason}", err=True)
 
     if messages_file is not None:
         try:
@@ -326,6 +330,18 @@ def _scan(db_path: Path, window_days: int) -> dict:
         total_cost = float(
             conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM calls").fetchone()[0]
         )
+        saved = float(conn.execute("SELECT COALESCE(SUM(saved_usd), 0) FROM calls").fetchone()[0])
+        hits = int(
+            conn.execute("SELECT COALESCE(SUM(local_cache_hit), 0) FROM calls").fetchone()[0]
+        )
+        if total_calls:
+            notes.append(
+                f"本地缓存命中 {hits}/{total_calls} 次"
+                f"（{hits / total_calls:.1%}），累计节省 ${saved:.6f}"
+            )
+        if _table_exists(conn, "cache_entries"):
+            entries = int(conn.execute("SELECT COUNT(*) FROM cache_entries").fetchone()[0])
+            notes.append(f"缓存条目 {entries} 条")
         active = int(
             conn.execute(
                 "SELECT COUNT(*) FROM cooldowns WHERE state = 'cooling' AND until_ts > ?",

@@ -171,6 +171,56 @@ def test_doctor_json_output_is_parseable(tmp_path) -> None:
     assert len(payload["findings"]) == 3
 
 
+def test_chat_reports_cache_hit_on_second_call(tmp_path) -> None:
+    """CLI 必须让使用者看见"这次没花钱是因为缓存"。"""
+    data = dict(FAKE_CONFIG)
+    data["cache"] = {"enabled": True, "ttl_s": 3600}
+    cfg = _write_config(tmp_path, data)
+    db = tmp_path / "calls.db"
+
+    first = runner.invoke(app, ["chat", "同一句", "--config", str(cfg), "--db", str(db)])
+    second = runner.invoke(app, ["chat", "同一句", "--config", str(cfg), "--db", str(db)])
+
+    assert first.exit_code == 0 and second.exit_code == 0
+    assert "本地缓存命中" not in first.output
+    assert "本地缓存命中" in second.output
+    assert "$0.00000000" in second.output
+
+
+def test_doctor_reports_cache_hit_rate(tmp_path) -> None:
+    data = dict(FAKE_CONFIG)
+    data["cache"] = {"enabled": True, "ttl_s": 3600}
+    cfg = _write_config(tmp_path, data)
+    db = tmp_path / "calls.db"
+    for _ in range(2):
+        runner.invoke(app, ["chat", "同一句", "--config", str(cfg), "--db", str(db)])
+
+    r = runner.invoke(app, ["doctor", "--db", str(db)])
+
+    assert r.exit_code == 0
+    assert "本地缓存命中 1/2 次" in r.output
+
+
+def test_chat_warns_on_prefix_pollution(tmp_path) -> None:
+    cfg = _write_config(tmp_path)
+    db = tmp_path / "calls.db"
+    r = runner.invoke(
+        app,
+        [
+            "chat",
+            "hi",
+            "--config",
+            str(cfg),
+            "--db",
+            str(db),
+            "--system",
+            "今天是 2026-12-11，你是助手",
+        ],
+    )
+    assert r.exit_code == 0
+    assert "前缀缓存" in r.output
+
+
 def test_config_command_validates(tmp_path) -> None:
     cfg = _write_config(tmp_path)
     r = runner.invoke(app, ["config", str(cfg)])

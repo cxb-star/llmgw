@@ -71,7 +71,7 @@ cooldown:
   error_rate: {window_s: 60, min_calls: 10, threshold: 0.5, protect_lone_deployment: true}
   pick_anyway_when_all_cooled: false
 
-cache: {enabled: false, ttl_s: 604800}    # 本地精确缓存：尚未实现（plan.md 阶段 B），置 true 会被拒绝
+cache: {enabled: true, ttl_s: 604800}     # 本地精确缓存，7 天（命中即 0 成本、不写 attempts）
 
 tasks:                                    # task → 策略；未列出的 task 走 _default
   _default: {policy: single, primary: cheap}
