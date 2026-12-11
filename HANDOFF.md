@@ -1,7 +1,7 @@
 # HANDOFF · llmgw
 
 **生成时间**：2026-12-11
-**工作区**：`C:\Users\bin\Desktop\llmgw`
+**工作区**：`<工作区>`
 **分支 / 版本**：`main` @ `465f8a6`（无远程仓库）
 **工作区状态**：本轮改动了 `README.md`、`pyproject.toml`、`HANDOFF.md`、`artifacts/handoff/pytest.txt`，新增 `src/llmgw/cli.py`、`src/llmgw/__main__.py`、`tests/test_cli.py`；**尚未提交**。
 
@@ -203,7 +203,7 @@
 
 | 项 | 值 |
 |---|---|
-| Python（venv） | `C:\Users\bin\Desktop\llmgw\.venv\Scripts\python.exe`，**Python 3.11.6** |
+| Python（venv） | `.venv\Scripts\python.exe`，**Python 3.11.6** |
 | 系统默认 python | 3.10.7，**不满足** `requires-python >= 3.11`，不要用 |
 | 依赖版本（实测） | pydantic 2.14.4 / httpx 0.29.0 / typer 0.29.3（内置 click，无独立 click 包）/ PyYAML 6.0.4 / pytest 9.2.0 |
 | Makefile | 已自动探测 `.venv`；但**本机无 `make`**（git bash / PowerShell 均查不到），`make test` 需先 `winget install ezwinports.make` |
@@ -212,7 +212,7 @@
 **入口命令**：
 
 ```powershell
-cd C:\Users\bin\Desktop\llmgw
+cd <工作区>
 
 # 测试（make 缺失时用它）
 .venv\Scripts\python.exe -m pytest
@@ -225,7 +225,7 @@ cd C:\Users\bin\Desktop\llmgw
 .venv\Scripts\python.exe examples\basic.py
 
 # 配置探针（仓库外脚本）
-.venv\Scripts\python.exe "C:\Users\bin\Documents\ChatGPT\boss\llmgw\probes\validate_config.py" llmgw.example.yaml
+.venv\Scripts\python.exe "<仓库外的 probes 目录>\validate_config.py" llmgw.example.yaml
 
 # CLI（本轮已可用）
 .venv\Scripts\llmgw.exe --help
@@ -249,7 +249,7 @@ cd C:\Users\bin\Desktop\llmgw
 | 探针三组断言 | `tests/test_routing_demo.py` 的 `test_A_* / test_B_* / test_C_*` | ✅ 通过 |
 | 业务调用数据 | **仍无真实业务数据** | `~/.llmgw/llmgw.db` 仍不存在。本轮 `chat` 只写过 scratchpad 下的临时库（fake 厂商） |
 
-> 探测脚本本体未进入仓库，仍在 `C:\Users\bin\Documents\ChatGPT\boss\llmgw\probes\`（`validate_config.py`、`probe_usage.py`、`fake_routing_demo.py`）。本轮额外写过一次性补测脚本到会话 scratchpad（`probe_full_hit.py`），**不可依赖**，重启会清理。
+> 探测脚本本体未进入仓库，仍在 `<仓库外的 probes 目录>\`（`validate_config.py`、`probe_usage.py`、`fake_routing_demo.py`）。本轮额外写过一次性补测脚本到会话 scratchpad（`probe_full_hit.py`），**不可依赖**，重启会清理。
 
 ---
 
@@ -269,7 +269,7 @@ cd C:\Users\bin\Desktop\llmgw
 - `.venv/`（平台相关，新环境重建）
 - `.pytest_cache/`、`.ruff_cache/`、`__pycache__/`
 - `*.db`（本机也无）
-- `C:\Users\bin\Documents\ChatGPT\boss\llmgw\probes\*`（仓库外，但需要的话单独拷）
+- `<仓库外的 probes 目录>\*`（仓库外，但需要的话单独拷）
 
 **迁移步骤**：
 
@@ -303,7 +303,7 @@ py -3.11 -m venv .venv
 | pytest 输出存档 | `artifacts/handoff/pytest.txt`（本轮已更新：HEAD `465f8a6` + 未提交改动，`151 passed`） |
 | 实现期决策与冲突记录 | `NOTES.md`（8 条） |
 | 规格 / 计划 | `spec.md`、`plan.md` |
-| 探针脚本 | 仓库外：`C:\Users\bin\Documents\ChatGPT\boss\llmgw\probes\` |
+| 探针脚本 | 仓库外：`<仓库外的 probes 目录>\` |
 
 **本轮实际观察到的输出（未经改写）**：
 
